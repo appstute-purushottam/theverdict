@@ -291,6 +291,7 @@ const BLOG_POST_HTML  = `<!DOCTYPE html>
 <!-- Dynamic meta filled by JS below -->
 <title id="page-title">Loading verdict… | TheVerdict.site</title>
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1"/>
+<meta id="page-description" name="description" content=""/>
 <link rel="canonical" id="page-canonical" href="https://theverdict.site/blog/"/>
 <link rel="alternate" type="application/rss+xml" title="The Verdict" href="https://theverdict.site/rss.xml"/>
 <meta property="og:site_name" content="The Verdict"/>
@@ -1056,6 +1057,88 @@ function html(body, status = 200) {
   });
 }
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+}
+
+function plainText(value) {
+  return String(value ?? '')
+    .replace(/<\/(p|h[1-6]|li|tr|blockquote)>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderBlogIndex(index) {
+  const cards = index.slice(0, 50).map(post => `
+    <a href="/blog/${encodeURIComponent(post.slug)}/" class="post-card" aria-label="${escapeHtml(post.title)}">
+      <div>
+        <div class="post-card-meta">
+          <span class="post-category">${escapeHtml(post.category)}</span>
+          <span class="post-date">${escapeHtml(post.date)}</span>
+        </div>
+        <h2 class="post-card-title">${escapeHtml(post.title)}</h2>
+        <p class="post-card-excerpt">${escapeHtml(post.excerpt)}</p>
+        <div class="post-verdict-pill"><span class="verdict-icon">✦</span> Verdict: <strong>${escapeHtml(post.verdict)}</strong></div>
+        <p class="post-read-more">Read full analysis →</p>
+      </div>
+    </a>`).join('');
+  const content = cards || '<div class="loading"><p>New verdicts are published regularly. Check back soon.</p></div>';
+  return BLOG_INDEX_HTML.replace(
+    /<main id="posts-container">[\s\S]*?<\/main>/,
+    `<main id="posts-container">${cards ? `<div class="posts-grid">${content}</div>` : content}</main>`,
+  );
+}
+
+function renderBlogPost(post) {
+  const title = `${post.title} | TheVerdict.site`;
+  const canonical = `${SITE_URL}/blog/${encodeURIComponent(post.slug)}/`;
+  const description = post.excerpt || post.title;
+  const bodyText = plainText(post.article_html || post.body || post.reasoning);
+  const jsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: post.title,
+    description,
+    datePublished: post.date,
+    dateModified: post.date,
+    author: { '@type': 'Organization', name: 'The Verdict AI', url: SITE_URL },
+    publisher: { '@type': 'Organization', name: SITE_NAME, url: SITE_URL },
+    mainEntityOfPage: { '@type': 'WebPage', '@id': canonical },
+    articleSection: post.category,
+    url: canonical,
+  }).replace(/</g, '\\u003c');
+  const serverArticle = `<article itemscope itemtype="https://schema.org/Article">
+    <header class="article-header">
+      <div class="article-meta"><span class="cat-badge">${escapeHtml(post.category)}</span><time class="article-date" datetime="${escapeHtml(post.date)}">${escapeHtml(post.date)}</time></div>
+      <h1 class="article-title" itemprop="headline">${escapeHtml(post.title)}</h1>
+      <p class="article-excerpt" itemprop="description">${escapeHtml(description)}</p>
+    </header>
+    <section class="verdict-hero"><p class="verdict-hero-label">The AI Verdict</p><div class="verdict-hero-choice">${escapeHtml(post.verdict)}</div></section>
+    <div class="article-body" itemprop="articleBody"><p>${escapeHtml(bodyText)}</p></div>
+    <section class="analysis-box"><h2>Why this verdict</h2><p class="analysis-body">${escapeHtml(post.reasoning)}</p></section>
+  </article>`;
+
+  return BLOG_POST_HTML
+    .replace('<title id="page-title">Loading verdict… | TheVerdict.site</title>', `<title id="page-title">${escapeHtml(title)}</title>`)
+    .replace('<meta id="page-description" name="description" content=""/>', `<meta id="page-description" name="description" content="${escapeHtml(description)}"/>`)
+    .replace('href="https://theverdict.site/blog/"/>', `href="${escapeHtml(canonical)}"/>`)
+    .replace('<script id="ld-article" type="application/ld+json">{}</script>', `<script id="ld-article" type="application/ld+json">${jsonLd}</script>`)
+    .replace('<div id="article-root">\n    <div class="loading">Loading verdict…</div>\n  </div>', `<div id="article-root">${serverArticle}</div>`);
+}
+
+function blogNotFound() {
+  return html(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Verdict not found | The Verdict</title></head><body><main><h1>Verdict not found</h1><p>This blog post may have expired or moved.</p><a href="/blog/">Browse the blog</a></main></body></html>`, 404);
+}
+
 function xml(body, status = 200) {
   return new Response(body, {
     status,
@@ -1086,17 +1169,10 @@ export default {
 
     // /api/blog/post/:slug — single post
     if (path.startsWith('/api/blog/post/')) {
-      const slug  = path.replace('/api/blog/post/', '');
-      const keys  = await env.BLOG_KV.list({ prefix: `post:` });
-      let postRaw = null;
-      // Match: exact end, or slug is a prefix of the stored slug (handles timestamp suffix)
-      for (const k of keys.keys) {
-        const kSlug = k.name.split(':').pop();
-        if (kSlug === slug || kSlug.startsWith(slug) || kSlug.includes(slug)) {
-          postRaw = await env.BLOG_KV.get(k.name);
-          break;
-        }
-      }
+      const slug = decodeURIComponent(path.replace('/api/blog/post/', ''));
+      const rawIndex = await env.BLOG_KV.get('index');
+      const entry = (rawIndex ? JSON.parse(rawIndex) : []).find(post => post.slug === slug);
+      const postRaw = entry ? await env.BLOG_KV.get(`post:${entry.date}:${entry.slug}`) : null;
       if (!postRaw) return json({ error: 'Not found' }, 404);
       return json(JSON.parse(postRaw));
     }
@@ -1132,12 +1208,20 @@ export default {
 
     // /blog/ listing page
     if (path === '/blog') {
-      return html(BLOG_INDEX_HTML);
+      const raw = await env.BLOG_KV.get('index');
+      return html(renderBlogIndex(raw ? JSON.parse(raw) : []));
     }
 
-    // /blog/:slug — serve inlined post.html (no env.ASSETS needed)
+    // /blog/:slug — return crawlable, post-specific HTML and a real 404 for missing slugs
     if (path.startsWith('/blog/')) {
-      return html(BLOG_POST_HTML);
+      const slug = decodeURIComponent(path.slice('/blog/'.length));
+      const rawIndex = await env.BLOG_KV.get('index');
+      const index = rawIndex ? JSON.parse(rawIndex) : [];
+      const entry = index.find(post => post.slug === slug);
+      if (!entry) return blogNotFound();
+      const postRaw = await env.BLOG_KV.get(`post:${entry.date}:${entry.slug}`);
+      if (!postRaw) return blogNotFound();
+      return html(renderBlogPost(JSON.parse(postRaw)));
     }
 
     // All other routes — try ASSETS, fall back to index.html

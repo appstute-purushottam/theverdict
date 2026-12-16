@@ -3,7 +3,9 @@
   "include": [
     "/api/*",
     "/rss.xml",
-    "/sitemap.xml"
+    "/sitemap.xml",
+    "/blog",
+    "/blog/*"
   ],
   "exclude": []
 }
